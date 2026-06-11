@@ -1,0 +1,226 @@
+<!doctype html>
+<html lang="en-AU">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>Dashboard — Retention Samples</title>
+  <link rel="stylesheet" href="css/styles.css" />
+  <script src="config.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <h1>Dashboard</h1>
+    <div>
+      <span class="who" id="who"></span>
+      <a href="index.html">Capture</a>
+      <a href="review.html">Review</a>
+      <button class="link" id="signout">Sign out</button>
+    </div>
+  </header>
+
+  <div class="wrap wide">
+    <div id="alert"></div>
+
+    <div class="card">
+      <div class="filters">
+        <div>
+          <label for="f-pack">Pack</label>
+          <select id="f-pack"><option value="">All</option><option value="1KG">1 Kg</option><option value="5PK">5 Pk</option></select>
+        </div>
+        <div>
+          <label for="f-cond">Condition</label>
+          <select id="f-cond"><option value="">All</option><option value="AMBIENT">Ambient</option><option value="COOL_ROOM">Cool Room</option></select>
+        </div>
+        <div>
+          <label for="f-from">From month</label>
+          <input id="f-from" type="month" />
+        </div>
+        <div>
+          <label for="f-to">To month</label>
+          <input id="f-to" type="month" />
+        </div>
+        <div style="flex:0 0 auto">
+          <label style="display:flex;align-items:center;gap:6px;margin-top:18px">
+            <input type="checkbox" id="f-signed" style="width:auto" checked /> Signed off only
+          </label>
+        </div>
+      </div>
+    </div>
+
+    <div class="stats" id="tiles"></div>
+
+    <div class="card">
+      <h2>Results by month</h2>
+      <canvas id="chart-results" height="120"></canvas>
+    </div>
+
+    <div class="row" style="align-items:stretch">
+      <div class="card" style="flex:2">
+        <h2>Average &amp; max weight loss by month</h2>
+        <canvas id="chart-loss" height="150"></canvas>
+      </div>
+      <div class="card" style="flex:1">
+        <h2>Result split</h2>
+        <canvas id="chart-split" height="150"></canvas>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Monthly summary</h2>
+      <div id="summary-table"><p class="muted">Loading…</p></div>
+    </div>
+  </div>
+
+  <script type="module">
+    import { requireAuth, userLabel, signOutUser, listSamples } from "./js/db.js";
+    import { fmtPct } from "./js/calc.js";
+
+    const $ = (id) => document.getElementById(id);
+    const COLORS = { acc: "#2e7d32", cond: "#b8860b", rej: "#b3261e",
+                     ambient: "#b8860b", cool: "#2e6b3e", line2: "#6a8caf" };
+    let user, all = [];
+    const charts = {};
+
+    function alertBox(type, html) { $("alert").innerHTML = html ? `<div class="banner ${type}">${html}</div>` : ""; }
+    const monthKey = (r) => (r.packing_date || "").slice(0, 7);
+    const monthLabel = (k) => {
+      if (!k) return "—";
+      const [y, m] = k.split("-");
+      return new Date(y, m - 1, 1).toLocaleDateString("en-AU", { month: "short", year: "2-digit" });
+    };
+
+    (async () => {
+      user = await requireAuth();
+      if (!user) return;
+      $("who").textContent = userLabel(user);
+      try { all = await listSamples({}); } catch (e) { return alertBox("error", e.message); }
+      render();
+    })();
+
+    $("signout").addEventListener("click", signOutUser);
+    ["f-pack","f-cond","f-from","f-to","f-signed"].forEach((id) => $(id).addEventListener("change", render));
+
+    function filtered() {
+      const pack = $("f-pack").value, cond = $("f-cond").value;
+      const from = $("f-from").value, to = $("f-to").value, signedOnly = $("f-signed").checked;
+      return all.filter((r) => {
+        if (!r.result) return false;                       // only assessed samples
+        if (signedOnly && r.status !== "SIGNED_OFF") return false;
+        if (pack && r.pack_type !== pack) return false;
+        if (cond && r.storage_condition !== cond) return false;
+        const k = monthKey(r);
+        if (from && k < from) return false;
+        if (to && k > to) return false;
+        return true;
+      });
+    }
+
+    function render() {
+      const rows = filtered();
+      renderTiles(rows);
+      const byMonth = groupByMonth(rows);
+      renderResultsChart(byMonth);
+      renderLossChart(byMonth);
+      renderSplitChart(rows);
+      renderTable(byMonth);
+    }
+
+    function groupByMonth(rows) {
+      const map = new Map();
+      for (const r of rows) {
+        const k = monthKey(r);
+        if (!map.has(k)) map.set(k, { acc: 0, cond: 0, rej: 0, pcts: [] });
+        const g = map.get(k);
+        if (r.result === "Acceptable") g.acc++;
+        else if (r.result === "Rejected") g.rej++;
+        else g.cond++;
+        if (r.pct_weight_loss != null) g.pcts.push(Number(r.pct_weight_loss));
+      }
+      return [...map.entries()].sort((a, b) => a[0].localeCompare(b[0]))
+        .map(([k, g]) => ({
+          key: k, label: monthLabel(k),
+          ...g, total: g.acc + g.cond + g.rej,
+          avg: g.pcts.length ? g.pcts.reduce((a, b) => a + b, 0) / g.pcts.length : null,
+          max: g.pcts.length ? Math.max(...g.pcts) : null,
+        }));
+    }
+
+    function renderTiles(rows) {
+      const n = rows.length;
+      const acc = rows.filter(r => r.result === "Acceptable").length;
+      const cond = rows.filter(r => r.result === "Acceptable with conditions").length;
+      const rej = rows.filter(r => r.result === "Rejected").length;
+      const pcts = rows.map(r => Number(r.pct_weight_loss)).filter(v => !isNaN(v));
+      const avg = pcts.length ? pcts.reduce((a, b) => a + b, 0) / pcts.length : null;
+      const max = pcts.length ? Math.max(...pcts) : null;
+      const rate = n ? (acc / n) : null;
+      $("tiles").innerHTML = `
+        <div class="stat"><div class="n">${n}</div><div class="l">Reports</div></div>
+        <div class="stat"><div class="n" style="color:${COLORS.acc}">${rate == null ? "—" : (rate*100).toFixed(0)+"%"}</div><div class="l">Acceptable rate</div></div>
+        <div class="stat"><div class="n" style="color:${COLORS.rej}">${rej}</div><div class="l">Rejected</div></div>
+        <div class="stat"><div class="n">${fmtPct(avg) || "—"}</div><div class="l">Avg weight loss</div></div>
+        <div class="stat"><div class="n">${fmtPct(max) || "—"}</div><div class="l">Max weight loss</div></div>`;
+    }
+
+    function mk(id, cfg) {
+      if (charts[id]) charts[id].destroy();
+      charts[id] = new Chart($(id).getContext("2d"), cfg);
+    }
+
+    function renderResultsChart(m) {
+      mk("chart-results", {
+        type: "bar",
+        data: {
+          labels: m.map(x => x.label),
+          datasets: [
+            { label: "Acceptable", data: m.map(x => x.acc), backgroundColor: COLORS.acc },
+            { label: "With conditions", data: m.map(x => x.cond), backgroundColor: COLORS.cond },
+            { label: "Rejected", data: m.map(x => x.rej), backgroundColor: COLORS.rej },
+          ],
+        },
+        options: { responsive: true, scales: { x: { stacked: true }, y: { stacked: true, ticks: { precision: 0 } } },
+          plugins: { legend: { position: "bottom" } } },
+      });
+    }
+
+    function renderLossChart(m) {
+      const pct = (v) => v == null ? null : +(v * 100).toFixed(2);
+      mk("chart-loss", {
+        type: "line",
+        data: {
+          labels: m.map(x => x.label),
+          datasets: [
+            { label: "Average % loss", data: m.map(x => pct(x.avg)), borderColor: COLORS.cool, backgroundColor: COLORS.cool, tension: .3 },
+            { label: "Max % loss", data: m.map(x => pct(x.max)), borderColor: COLORS.line2, borderDash: [5,4], tension: .3 },
+          ],
+        },
+        options: { responsive: true,
+          scales: { y: { ticks: { callback: (v) => v + "%" }, title: { display: true, text: "Weight loss" } } },
+          plugins: { legend: { position: "bottom" } } },
+      });
+    }
+
+    function renderSplitChart(rows) {
+      const acc = rows.filter(r => r.result === "Acceptable").length;
+      const cond = rows.filter(r => r.result === "Acceptable with conditions").length;
+      const rej = rows.filter(r => r.result === "Rejected").length;
+      mk("chart-split", {
+        type: "doughnut",
+        data: { labels: ["Acceptable", "With conditions", "Rejected"],
+          datasets: [{ data: [acc, cond, rej], backgroundColor: [COLORS.acc, COLORS.cond, COLORS.rej] }] },
+        options: { responsive: true, plugins: { legend: { position: "bottom" } } },
+      });
+    }
+
+    function renderTable(m) {
+      if (!m.length) { $("summary-table").innerHTML = '<p class="muted">No assessed samples for these filters.</p>'; return; }
+      const head = `<tr><th>Month</th><th>Acceptable</th><th>With conditions</th><th>Rejected</th><th>Total</th><th>Avg % loss</th><th>Max % loss</th></tr>`;
+      const body = m.map(x => `<tr>
+        <td><b>${x.label}</b></td><td>${x.acc}</td><td>${x.cond}</td><td>${x.rej}</td>
+        <td>${x.total}</td><td>${fmtPct(x.avg) || "—"}</td><td>${fmtPct(x.max) || "—"}</td></tr>`).join("");
+      $("summary-table").innerHTML = `<table>${head}${body}</table>`;
+    }
+  </script>
+</body>
+</html>

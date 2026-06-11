@@ -1,0 +1,20 @@
+# Static site — no framework build. Supabase is called directly from the browser.
+# The build command writes public/config.js from Netlify environment variables
+# (SUPABASE_URL and SUPABASE_ANON_KEY) so no keys are committed to the repo.
+[build]
+  publish = "public"
+  command = "bash scripts/build-config.sh"
+
+# Make the capture page the default
+[[redirects]]
+  from = "/"
+  to = "/index.html"
+  status = 200
+
+# Basic security headers
+[[headers]]
+  for = "/*"
+  [headers.values]
+    X-Frame-Options = "DENY"
+    X-Content-Type-Options = "nosniff"
+    Referrer-Policy = "strict-origin-when-cross-origin"

@@ -1,0 +1,377 @@
+<!doctype html>
+<html lang="en-AU">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>Capture — Retention Samples</title>
+  <link rel="stylesheet" href="css/styles.css" />
+  <script src="config.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <h1>Capture Sample</h1>
+    <div>
+      <span class="who" id="who"></span>
+      <a href="review.html">Review</a>
+      <a href="dashboard.html">Dashboard</a>
+      <button class="link" id="signout">Sign out</button>
+    </div>
+  </header>
+
+  <div class="wrap">
+    <div id="alert"></div>
+
+    <!-- STEP 1: Batch lookup ------------------------------------------------>
+    <div class="card" id="step-batch">
+      <h2>1. Batch number</h2>
+      <label for="batch">Scan or type the batch number</label>
+      <input id="batch" inputmode="numeric" autocomplete="off" placeholder="e.g. 288199" />
+      <div class="btn-row">
+        <button class="btn" id="lookup">Continue</button>
+      </div>
+      <div id="batch-result"></div>
+    </div>
+
+    <!-- STEP 2: Capture form (start or end) -------------------------------->
+    <div class="card hidden" id="step-form">
+      <h2 id="form-title"></h2>
+      <div id="phase-banner"></div>
+
+      <!-- Existing-sample summary (END phase) -->
+      <div id="start-summary" class="hidden">
+        <h3>Sample started</h3>
+        <div class="summary" id="summary-grid"></div>
+        <hr style="border:none;border-top:1px solid var(--line);margin:16px 0" />
+      </div>
+
+      <!-- START-only classification fields -->
+      <div id="start-fields">
+        <div class="row">
+          <div>
+            <label for="pack_type">Pack type</label>
+            <select id="pack_type">
+              <option value="1KG">1 Kg</option>
+              <option value="5PK">5 Pk</option>
+            </select>
+          </div>
+          <div>
+            <label for="condition">Storage condition</label>
+            <select id="condition">
+              <option value="AMBIENT">Ambient (20°C)</option>
+              <option value="COOL_ROOM">Cool Room (8–10°C)</option>
+            </select>
+          </div>
+        </div>
+        <div class="row">
+          <div>
+            <label for="grower">Grower</label>
+            <input id="grower" value="Mix grower" />
+          </div>
+          <div>
+            <label for="customer">Customer</label>
+            <input id="customer" placeholder="WW, ALDI…" />
+          </div>
+        </div>
+        <div class="row">
+          <div>
+            <label for="variety">Variety &amp; count</label>
+            <input id="variety" value="Hass" />
+          </div>
+          <div>
+            <label for="correct_label">Correct label?</label>
+            <select id="correct_label"><option value="true">Yes</option><option value="false">No</option></select>
+          </div>
+        </div>
+        <div class="row">
+          <div>
+            <label for="packing_date">Packing date</label>
+            <input id="packing_date" type="date" />
+          </div>
+          <div>
+            <label for="target_life">Target life (days)</label>
+            <input id="target_life" type="number" inputmode="numeric" placeholder="e.g. 12" />
+          </div>
+        </div>
+      </div>
+
+      <!-- Measurement fields (label changes by phase) -->
+      <div class="row">
+        <div>
+          <label id="lbl-weight" for="weight">Weight (g)</label>
+          <input id="weight" type="number" inputmode="decimal" step="0.1" />
+        </div>
+        <div>
+          <label id="lbl-pressure" for="pressure">Densimeter / pressure</label>
+          <input id="pressure" type="number" inputmode="decimal" step="0.1" />
+        </div>
+      </div>
+
+      <!-- END-only assessment -->
+      <div id="end-fields" class="hidden">
+        <div id="calc-banner" class="banner info" style="margin-top:14px"></div>
+        <div class="row">
+          <div>
+            <label for="end_date">End date (Best Before + 1)</label>
+            <input id="end_date" type="date" />
+          </div>
+          <div>
+            <label for="result">Result</label>
+            <select id="result">
+              <option value="Acceptable">Acceptable</option>
+              <option value="Acceptable with conditions">Acceptable with conditions</option>
+              <option value="Rejected">Rejected</option>
+            </select>
+          </div>
+        </div>
+        <label for="comment">Comment / action (rots, bruising, etc.)</label>
+        <textarea id="comment" placeholder="e.g. 2 body rots, 1 stem end rot"></textarea>
+      </div>
+
+      <!-- Photo -->
+      <h3 id="lbl-photo">Photo</h3>
+      <label class="photo-box" id="photo-box">
+        <input type="file" id="photo" accept="image/*" capture="environment" />
+        <div id="photo-prompt">
+          <div style="font-size:34px">📷</div>
+          <div class="photo-hint">Tap to take a photo</div>
+        </div>
+        <img id="photo-preview" class="hidden" alt="preview" />
+      </label>
+
+      <div class="btn-row">
+        <button class="btn secondary" id="back">Back</button>
+        <button class="btn" id="save">Save</button>
+      </div>
+    </div>
+
+    <!-- STEP 3: Done -->
+    <div class="card hidden" id="step-done">
+      <div class="banner ok"><h4>Saved ✓</h4><span id="done-text"></span></div>
+      <div class="btn-row">
+        <button class="btn" id="another">Capture another</button>
+        <a class="btn secondary" href="review.html" style="text-decoration:none">Go to review</a>
+      </div>
+    </div>
+  </div>
+
+  <script type="module">
+    import { requireAuth, userLabel, signOutUser, findOpenByBatch, createStart,
+             updateSample, uploadImage, compressImage } from "./js/db.js";
+    import { suggestedEndDate, suggestResult, weightLoss, pressureLoss, pctWeightLoss, fmtPct } from "./js/calc.js";
+
+    const $ = (id) => document.getElementById(id);
+    const PACK_LABEL = { "1KG": "1 Kg", "5PK": "5 Pk" };
+    const COND_LABEL = { AMBIENT: "Ambient (20°C)", COOL_ROOM: "Cool Room (8–10°C)" };
+
+    let user, mode = null;        // 'start' | 'end'
+    let activeSample = null;      // existing sample when mode==='end'
+    let photoBlob = null;
+
+    function alertBox(type, html) {
+      $("alert").innerHTML = html ? `<div class="banner ${type}">${html}</div>` : "";
+    }
+
+    (async () => {
+      user = await requireAuth();
+      if (!user) return;
+      $("who").textContent = userLabel(user);
+      $("packing_date").value = new Date().toISOString().slice(0, 10);
+    })();
+
+    $("signout").addEventListener("click", signOutUser);
+
+    // --- Batch lookup: new vs existing open -----------------------------
+    $("lookup").addEventListener("click", async (e) => {
+      const batch = $("batch").value.trim();
+      if (!batch) return alertBox("warn", "Enter a batch number.");
+      const btn = e.currentTarget;
+      btn.disabled = true; btn.innerHTML = '<span class="spinner"></span> Checking…';
+      let open = [];
+      try { open = await findOpenByBatch(batch); }
+      catch (err) { btn.disabled = false; btn.textContent = "Continue"; return alertBox("error", err.message); }
+      btn.disabled = false; btn.textContent = "Continue";
+
+      if (open.length === 0) {
+        $("batch-result").innerHTML =
+          `<div class="banner info"><h4>New batch ${batch}</h4>No open sample found. Starting a new sample (Start measurement).</div>`;
+        startMode(batch);
+        return;
+      }
+
+      // One or more open samples exist — ask which, or start a new one.
+      const rows = open.map((s) => `
+        <div class="banner warn" style="cursor:pointer" data-id="${s.id}">
+          <h4>Continue open sample → End measurement</h4>
+          ${PACK_LABEL[s.pack_type]} · ${COND_LABEL[s.storage_condition]} ·
+          started ${new Date(s.started_at).toLocaleDateString("en-AU")} ·
+          start ${s.start_weight_g ?? "—"} g
+        </div>`).join("");
+      $("batch-result").innerHTML = `
+        <p class="muted" style="margin-top:14px">Batch ${batch} already has ${open.length} open sample${open.length>1?"s":""}. Is this one of them, or a new sample?</p>
+        ${rows}
+        <button class="btn secondary" id="force-new" style="margin-top:8px">No — start a new sample for this batch</button>`;
+
+      open.forEach((s) => {
+        $("batch-result").querySelector(`[data-id="${s.id}"]`).addEventListener("click", () => endMode(s));
+      });
+      $("force-new").addEventListener("click", () => startMode(batch));
+    });
+
+    // --- START mode -----------------------------------------------------
+    function startMode(batch) {
+      mode = "start"; activeSample = null; photoBlob = null; resetPhoto();
+      $("form-title").textContent = `Start — Batch ${batch}`;
+      $("phase-banner").innerHTML = `<div class="banner info">Recording the <b>Start</b> (packing-day) measurement.</div>`;
+      $("start-fields").classList.remove("hidden");
+      $("start-summary").classList.add("hidden");
+      $("end-fields").classList.add("hidden");
+      $("lbl-weight").textContent = "Start weight (g)";
+      $("lbl-pressure").textContent = "Start pressure (densimeter)";
+      $("lbl-photo").textContent = "Start photo";
+      $("save").textContent = "Save start";
+      $("step-batch").classList.add("hidden");
+      $("step-form").classList.remove("hidden");
+      activeSample = { batch_number: batch };
+    }
+
+    // --- END mode -------------------------------------------------------
+    function endMode(sample) {
+      mode = "end"; activeSample = sample; photoBlob = null; resetPhoto();
+      $("form-title").textContent = `End — Batch ${sample.batch_number}`;
+      $("phase-banner").innerHTML = `<div class="banner warn">Recording the <b>End</b> (best-before+1) measurement and assessment.</div>`;
+      $("start-fields").classList.add("hidden");
+      $("start-summary").classList.remove("hidden");
+      $("end-fields").classList.remove("hidden");
+      $("lbl-weight").textContent = "End weight (g)";
+      $("lbl-pressure").textContent = "End pressure (densimeter)";
+      $("lbl-photo").textContent = "End photo";
+      $("save").textContent = "Save end measurement";
+
+      $("summary-grid").innerHTML = `
+        <div><b>Pack:</b> ${PACK_LABEL[sample.pack_type]}</div>
+        <div><b>Condition:</b> ${COND_LABEL[sample.storage_condition]}</div>
+        <div><b>Customer:</b> ${sample.customer || "—"}</div>
+        <div><b>Variety:</b> ${sample.variety_count || "—"}</div>
+        <div><b>Packed:</b> ${sample.packing_date || "—"}</div>
+        <div><b>Target life:</b> ${sample.target_life_days ?? "—"} days</div>
+        <div><b>Start weight:</b> ${sample.start_weight_g ?? "—"} g</div>
+        <div><b>Start pressure:</b> ${sample.start_pressure ?? "—"}</div>`;
+
+      const sugg = suggestedEndDate(sample.packing_date, sample.target_life_days);
+      $("end_date").value = sample.end_date || sugg || new Date().toISOString().slice(0,10);
+
+      $("step-batch").classList.add("hidden");
+      $("step-form").classList.remove("hidden");
+      updateCalc();
+    }
+
+    // Live calc + result suggestion on the END form
+    function updateCalc() {
+      if (mode !== "end" || !activeSample) return;
+      const ew = parseFloat($("weight").value);
+      const ep = parseFloat($("pressure").value);
+      const sw = activeSample.start_weight_g, sp = activeSample.start_pressure;
+      const wl = weightLoss(sw, isNaN(ew)?null:ew);
+      const pl = pressureLoss(sp, isNaN(ep)?null:ep);
+      const pct = pctWeightLoss(sw, isNaN(ew)?null:ew);
+      $("calc-banner").innerHTML =
+        `Weight loss: <b>${wl ?? "—"} g</b> (<b>${fmtPct(pct) || "—"}</b>) · Pressure loss: <b>${pl ?? "—"}</b>`;
+      if (!isNaN(ew)) {
+        const r = suggestResult(activeSample.pack_type, ew);
+        if (r) $("result").value = r;
+      }
+    }
+    $("weight").addEventListener("input", updateCalc);
+    $("pressure").addEventListener("input", updateCalc);
+
+    // --- Photo handling -------------------------------------------------
+    $("photo").addEventListener("change", async (e) => {
+      const file = e.target.files[0];
+      if (!file) return;
+      photoBlob = await compressImage(file);
+      const url = URL.createObjectURL(photoBlob);
+      $("photo-preview").src = url;
+      $("photo-preview").classList.remove("hidden");
+      $("photo-prompt").classList.add("hidden");
+    });
+    function resetPhoto() {
+      $("photo").value = ""; $("photo-preview").classList.add("hidden");
+      $("photo-prompt").classList.remove("hidden");
+    }
+
+    $("back").addEventListener("click", () => {
+      $("step-form").classList.add("hidden");
+      $("step-batch").classList.remove("hidden");
+      $("batch-result").innerHTML = "";
+    });
+
+    // --- Save -----------------------------------------------------------
+    $("save").addEventListener("click", async (e) => {
+      const btn = e.currentTarget;
+      const weight = parseFloat($("weight").value);
+      if (isNaN(weight)) return alertBox("warn", "Enter the weight.");
+      const pressure = $("pressure").value === "" ? null : parseFloat($("pressure").value);
+      btn.disabled = true; btn.innerHTML = '<span class="spinner"></span> Saving…';
+      alertBox();
+
+      try {
+        if (mode === "start") {
+          const payload = {
+            batch_number: activeSample.batch_number,
+            pack_type: $("pack_type").value,
+            storage_condition: $("condition").value,
+            grower: $("grower").value.trim() || null,
+            customer: $("customer").value.trim() || null,
+            variety_count: $("variety").value.trim() || null,
+            correct_label: $("correct_label").value === "true",
+            packing_date: $("packing_date").value || null,
+            target_life_days: $("target_life").value === "" ? null : parseInt($("target_life").value, 10),
+            start_weight_g: weight,
+            start_pressure: pressure,
+            status: "OPEN",
+            started_by: user.id,
+          };
+          const created = await createStart(payload);
+          let imgNote = "";
+          if (photoBlob) {
+            const path = await uploadImage(created.id, "start", photoBlob);
+            await updateSample(created.id, { start_image_path: path });
+          } else { imgNote = " (no photo attached)"; }
+          finishDone(`Start saved for batch ${created.batch_number}.${imgNote} Come back at best-before+1 to record the end measurement.`);
+        } else {
+          const patch = {
+            end_weight_g: weight,
+            end_pressure: pressure,
+            end_date: $("end_date").value || null,
+            result: $("result").value,
+            comment: $("comment").value.trim() || null,
+            status: "COMPLETED",
+            ended_by: user.id,
+            ended_at: new Date().toISOString(),
+          };
+          if (photoBlob) patch.end_image_path = await uploadImage(activeSample.id, "end", photoBlob);
+          const updated = await updateSample(activeSample.id, patch);
+          finishDone(`End measurement saved for batch ${updated.batch_number}. Result: ${updated.result}. It is now awaiting sign-off in Review.`);
+        }
+      } catch (err) {
+        alertBox("error", err.message);
+      } finally {
+        btn.disabled = false; btn.textContent = mode === "start" ? "Save start" : "Save end measurement";
+      }
+    });
+
+    function finishDone(text) {
+      $("step-form").classList.add("hidden");
+      $("step-done").classList.remove("hidden");
+      $("done-text").textContent = text;
+    }
+    $("another").addEventListener("click", () => {
+      $("step-done").classList.add("hidden");
+      $("step-batch").classList.remove("hidden");
+      $("batch").value = ""; $("batch-result").innerHTML = "";
+      $("weight").value = ""; $("pressure").value = ""; $("comment").value = "";
+      resetPhoto(); photoBlob = null;
+    });
+  </script>
+</body>
+</html>

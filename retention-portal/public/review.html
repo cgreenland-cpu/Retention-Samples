@@ -1,0 +1,245 @@
+<!doctype html>
+<html lang="en-AU">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>Review — Retention Samples</title>
+  <link rel="stylesheet" href="css/styles.css" />
+  <script src="config.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <h1>Review &amp; Sign-off</h1>
+    <div>
+      <span class="who" id="who"></span>
+      <a href="index.html">Capture</a>
+      <a href="dashboard.html">Dashboard</a>
+      <button class="link" id="signout">Sign out</button>
+    </div>
+  </header>
+
+  <div class="wrap wide">
+    <div id="alert"></div>
+
+    <!-- LIST VIEW -->
+    <div id="list-view">
+      <div class="card">
+        <div class="stats" id="stats"></div>
+        <div class="filters">
+          <div>
+            <label for="f-status">Status</label>
+            <select id="f-status">
+              <option value="">All</option>
+              <option value="OPEN">Open (awaiting end)</option>
+              <option value="COMPLETED">Completed (awaiting sign-off)</option>
+              <option value="SIGNED_OFF">Signed off</option>
+            </select>
+          </div>
+          <div>
+            <label for="f-pack">Pack</label>
+            <select id="f-pack"><option value="">All</option><option value="1KG">1 Kg</option><option value="5PK">5 Pk</option></select>
+          </div>
+          <div>
+            <label for="f-cond">Condition</label>
+            <select id="f-cond"><option value="">All</option><option value="AMBIENT">Ambient</option><option value="COOL_ROOM">Cool Room</option></select>
+          </div>
+          <div>
+            <label for="f-month">Month (packed)</label>
+            <input id="f-month" type="month" />
+          </div>
+          <div style="flex:0 0 auto">
+            <label>&nbsp;</label>
+            <button class="btn secondary" id="export" style="width:auto">Export CSV</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div id="table-wrap"><p class="muted">Loading…</p></div>
+      </div>
+    </div>
+
+    <!-- DETAIL VIEW -->
+    <div id="detail-view" class="hidden">
+      <div class="card">
+        <button class="btn ghost" id="back" style="width:auto;margin-bottom:14px">← Back to list</button>
+        <div id="detail-body"></div>
+      </div>
+    </div>
+  </div>
+
+  <script type="module">
+    import { requireAuth, userLabel, signOutUser, listSamples, getSample,
+             updateSample, imageUrl } from "./js/db.js";
+    import { fmtPct } from "./js/calc.js";
+
+    const $ = (id) => document.getElementById(id);
+    const PACK = { "1KG": "1 Kg", "5PK": "5 Pk" };
+    const COND = { AMBIENT: "Ambient", COOL_ROOM: "Cool Room" };
+    let user, rows = [];
+
+    function alertBox(type, html) { $("alert").innerHTML = html ? `<div class="banner ${type}">${html}</div>` : ""; }
+    function statusPill(s) {
+      const map = { OPEN: ["open","Open"], COMPLETED: ["completed","Awaiting sign-off"], SIGNED_OFF: ["signed","Signed off"] };
+      const [c, t] = map[s] || ["", s];
+      return `<span class="pill ${c}">${t}</span>`;
+    }
+    function resultPill(r) {
+      if (!r) return "—";
+      const c = r === "Acceptable" ? "Acceptable" : r === "Rejected" ? "Rejected" : "cond";
+      return `<span class="pill ${c}">${r}</span>`;
+    }
+    const d = (x) => x ? new Date(x + (x.length === 10 ? "T00:00:00" : "")).toLocaleDateString("en-AU") : "—";
+
+    (async () => {
+      user = await requireAuth();
+      if (!user) return;
+      $("who").textContent = userLabel(user);
+      await refresh();
+    })();
+
+    $("signout").addEventListener("click", signOutUser);
+    ["f-status","f-pack","f-cond","f-month"].forEach((id) => $(id).addEventListener("change", refresh));
+    $("back").addEventListener("click", () => { $("detail-view").classList.add("hidden"); $("list-view").classList.remove("hidden"); });
+    $("export").addEventListener("click", exportCsv);
+
+    async function refresh() {
+      const filters = {
+        status: $("f-status").value || undefined,
+        packType: $("f-pack").value || undefined,
+        condition: $("f-cond").value || undefined,
+        month: $("f-month").value || undefined,
+      };
+      try { rows = await listSamples(filters); }
+      catch (err) { return alertBox("error", err.message); }
+      renderStats();
+      renderTable();
+    }
+
+    function renderStats() {
+      const open = rows.filter(r => r.status === "OPEN").length;
+      const await_ = rows.filter(r => r.status === "COMPLETED").length;
+      const acc = rows.filter(r => r.result === "Acceptable").length;
+      const cond = rows.filter(r => r.result === "Acceptable with conditions").length;
+      const rej = rows.filter(r => r.result === "Rejected").length;
+      $("stats").innerHTML = `
+        <div class="stat"><div class="n">${open}</div><div class="l">Open</div></div>
+        <div class="stat"><div class="n">${await_}</div><div class="l">Awaiting sign-off</div></div>
+        <div class="stat"><div class="n" style="color:var(--ok)">${acc}</div><div class="l">Acceptable</div></div>
+        <div class="stat"><div class="n" style="color:var(--amber)">${cond}</div><div class="l">With conditions</div></div>
+        <div class="stat"><div class="n" style="color:var(--red)">${rej}</div><div class="l">Rejected</div></div>`;
+    }
+
+    function renderTable() {
+      if (!rows.length) { $("table-wrap").innerHTML = '<p class="muted">No samples match these filters.</p>'; return; }
+      const head = `<tr><th>Batch</th><th>Pack</th><th>Cond.</th><th>Packed</th><th>End</th>
+        <th>Start g</th><th>End g</th><th>% loss</th><th>Result</th><th>Status</th></tr>`;
+      const body = rows.map((r) => `
+        <tr class="clickable" data-id="${r.id}">
+          <td><b>${r.batch_number}</b></td>
+          <td>${PACK[r.pack_type]}</td>
+          <td>${COND[r.storage_condition]}</td>
+          <td>${d(r.packing_date)}</td>
+          <td>${d(r.end_date)}</td>
+          <td>${r.start_weight_g ?? "—"}</td>
+          <td>${r.end_weight_g ?? "—"}</td>
+          <td>${fmtPct(r.pct_weight_loss) || "—"}</td>
+          <td>${resultPill(r.result)}</td>
+          <td>${statusPill(r.status)}</td>
+        </tr>`).join("");
+      $("table-wrap").innerHTML = `<table>${head}${body}</table>`;
+      $("table-wrap").querySelectorAll("tr.clickable").forEach((tr) =>
+        tr.addEventListener("click", () => openDetail(tr.dataset.id)));
+    }
+
+    async function openDetail(id) {
+      $("detail-body").innerHTML = '<p class="muted">Loading…</p>';
+      $("list-view").classList.add("hidden");
+      $("detail-view").classList.remove("hidden");
+      let s;
+      try { s = await getSample(id); } catch (err) { return alertBox("error", err.message); }
+
+      const [startUrl, endUrl] = await Promise.all([imageUrl(s.start_image_path), imageUrl(s.end_image_path)]);
+      const img = (url, cap) => url
+        ? `<figure><img src="${url}" alt="${cap}"/><figcaption>${cap}</figcaption></figure>`
+        : `<figure><div class="banner info" style="text-align:center">No ${cap.toLowerCase()}</div></figure>`;
+
+      const opt = (v) => `<option value="${v}"${s.result === v ? " selected" : ""}>${v}</option>`;
+      const signedBlock = s.status === "SIGNED_OFF"
+        ? `<div class="banner ok"><h4>Signed off ✓ — ${resultPill(s.result)}</h4>${s.signed_off_by_name || ""} · ${new Date(s.signed_off_at).toLocaleString("en-AU")}</div>`
+        : s.status === "COMPLETED"
+          ? `<div class="banner warn"><h4>Awaiting sign-off</h4>Confirm the final result below, then sign off to lock this record permanently.</div>
+             <label for="final-result">Final result</label>
+             <select id="final-result">${opt("Acceptable")}${opt("Acceptable with conditions")}${opt("Rejected")}</select>
+             <div class="btn-row">
+               <button class="btn" id="signoff">Sign off as ${userLabel(user)}</button>
+             </div>`
+          : `<div class="banner info"><h4>Open</h4>End measurement not recorded yet — complete it on the Capture page.</div>`;
+
+      $("detail-body").innerHTML = `
+        <h2 style="margin-bottom:4px">Batch ${s.batch_number} &nbsp; ${statusPill(s.status)}</h2>
+        <p class="muted" style="margin-top:0">${PACK[s.pack_type]} · ${COND[s.storage_condition]} · ${s.customer || "—"} · ${s.variety_count || "—"}</p>
+
+        <h3>Start (packing day)</h3>
+        <div class="summary">
+          <div><b>Grower:</b> ${s.grower || "—"}</div>
+          <div><b>Correct label:</b> ${s.correct_label == null ? "—" : s.correct_label ? "Yes" : "No"}</div>
+          <div><b>Packing date:</b> ${d(s.packing_date)}</div>
+          <div><b>Target life:</b> ${s.target_life_days ?? "—"} days</div>
+          <div><b>Start weight:</b> ${s.start_weight_g ?? "—"} g</div>
+          <div><b>Start pressure:</b> ${s.start_pressure ?? "—"}</div>
+        </div>
+
+        <h3>End (best before + 1)</h3>
+        <div class="summary">
+          <div><b>End date:</b> ${d(s.end_date)}</div>
+          <div><b>End weight:</b> ${s.end_weight_g ?? "—"} g</div>
+          <div><b>End pressure:</b> ${s.end_pressure ?? "—"}</div>
+          <div><b>Weight loss:</b> ${s.weight_loss_g ?? "—"} g (${fmtPct(s.pct_weight_loss) || "—"})</div>
+          <div><b>Pressure loss:</b> ${s.pressure_loss ?? "—"}</div>
+          <div><b>Result:</b> ${resultPill(s.result)}</div>
+        </div>
+        ${s.comment ? `<p><b>Comment / action:</b> ${s.comment}</p>` : ""}
+
+        <h3>Photos</h3>
+        <div class="detail-images">${img(startUrl, "Start image")}${img(endUrl, "End image")}</div>
+
+        <h3>Sign-off</h3>
+        ${signedBlock}`;
+
+      const btn = $("signoff");
+      if (btn) btn.addEventListener("click", async () => {
+        const finalResult = $("final-result").value;
+        if (!confirm(`Sign off as "${finalResult}"? This locks the record permanently.`)) return;
+        btn.disabled = true; btn.innerHTML = '<span class="spinner"></span> Signing off…';
+        try {
+          await updateSample(id, {
+            result: finalResult,
+            status: "SIGNED_OFF",
+            signed_off_by: user.id,
+            signed_off_by_name: userLabel(user),
+            signed_off_at: new Date().toISOString(),
+          });
+          await refresh();
+          openDetail(id);
+        } catch (err) { btn.disabled = false; btn.textContent = "Sign off"; alertBox("error", err.message); }
+      });
+    }
+
+    function exportCsv() {
+      if (!rows.length) return;
+      const cols = ["batch_number","pack_type","storage_condition","grower","customer","variety_count",
+        "packing_date","target_life_days","start_weight_g","start_pressure","correct_label",
+        "end_date","end_weight_g","end_pressure","weight_loss_g","pressure_loss","pct_weight_loss",
+        "result","comment","status","signed_off_by_name","signed_off_at"];
+      const esc = (v) => v == null ? "" : `"${String(v).replace(/"/g, '""')}"`;
+      const csv = [cols.join(",")].concat(rows.map((r) => cols.map((c) => esc(r[c])).join(","))).join("\r\n");
+      const blob = new Blob([csv], { type: "text/csv" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = `retention_samples_${new Date().toISOString().slice(0,10)}.csv`;
+      a.click();
+    }
+  </script>
+</body>
+</html>

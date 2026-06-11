@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en-AU">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>Sign in — Retention Samples</title>
+  <link rel="stylesheet" href="css/styles.css" />
+  <script src="config.js"></script>
+</head>
+<body>
+  <header class="topbar"><h1>Retention Samples</h1></header>
+  <div class="wrap">
+    <div class="card">
+      <h2>Sign in</h2>
+      <div id="msg"></div>
+      <label for="email">Email</label>
+      <input id="email" type="email" autocomplete="username" inputmode="email" />
+      <label for="password">Password</label>
+      <input id="password" type="password" autocomplete="current-password" />
+      <div class="btn-row">
+        <button class="btn" id="signin">Sign in</button>
+      </div>
+      <p class="muted" style="font-size:13px;margin-top:14px">
+        Accounts are created by your administrator in the Supabase dashboard.
+      </p>
+    </div>
+  </div>
+
+  <script type="module">
+    import { supabase, currentUser } from "./js/db.js";
+
+    const params = new URLSearchParams(location.search);
+    const next = params.get("next") || "index.html";
+    const msg = document.getElementById("msg");
+
+    // Already signed in? Skip the form.
+    (async () => { if (await currentUser()) location.href = next; })();
+
+    function show(type, text) {
+      msg.innerHTML = `<div class="banner ${type}">${text}</div>`;
+    }
+
+    document.getElementById("signin").addEventListener("click", async (e) => {
+      const btn = e.currentTarget;
+      const email = document.getElementById("email").value.trim();
+      const password = document.getElementById("password").value;
+      if (!email || !password) return show("warn", "Enter your email and password.");
+      btn.disabled = true; btn.innerHTML = '<span class="spinner"></span> Signing in…';
+      const { error } = await supabase.auth.signInWithPassword({ email, password });
+      btn.disabled = false; btn.textContent = "Sign in";
+      if (error) return show("error", error.message);
+      location.href = next;
+    });
+
+    document.getElementById("password").addEventListener("keydown", (e) => {
+      if (e.key === "Enter") document.getElementById("signin").click();
+    });
+  </script>
+</body>
+</html>
